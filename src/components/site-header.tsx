@@ -30,7 +30,7 @@ function ThemeToggle({ className }: { className?: string }) {
       aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
       onClick={() => setTheme(isDark ? "light" : "dark")}
       className={cn(
-        "grid size-9 place-items-center rounded-full border border-[var(--glass-border)] bg-[var(--glass)] text-muted-foreground transition-all duration-300 hover:border-[var(--glass-border-strong)] hover:text-foreground",
+        "grid size-10 place-items-center rounded-full border border-[var(--glass-border)] bg-[var(--glass)] text-muted-foreground transition-all duration-300 hover:border-[var(--glass-border-strong)] hover:text-foreground active:scale-95 sm:size-9",
         className,
       )}
     >
@@ -70,8 +70,30 @@ export function SiteHeader() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
   return (
     <header className="fixed inset-x-0 top-0 z-50 px-3 pt-3 sm:px-6 sm:pt-4">
+      <AnimatePresence>
+        {open ? (
+          <motion.div
+            aria-hidden="true"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 -z-10 bg-black/40 backdrop-blur-[2px] md:hidden"
+          />
+        ) : null}
+      </AnimatePresence>
       <div
         className={cn(
           "mx-auto flex h-14 max-w-6xl items-center justify-between rounded-full border px-3 pl-4 transition-all duration-500 sm:h-[60px] sm:pl-5",
@@ -128,7 +150,7 @@ export function SiteHeader() {
             aria-label={open ? "Close menu" : "Open menu"}
             aria-expanded={open}
             onClick={() => setOpen((value) => !value)}
-            className="grid size-9 place-items-center rounded-full border border-[var(--glass-border)] bg-[var(--glass)] text-foreground transition-colors md:hidden"
+            className="grid size-10 place-items-center rounded-full border border-[var(--glass-border)] bg-[var(--glass)] text-foreground transition-colors active:scale-95 md:hidden"
           >
             {open ? <X className="size-[18px]" /> : <Menu className="size-[18px]" />}
           </button>

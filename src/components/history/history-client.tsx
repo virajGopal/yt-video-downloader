@@ -5,6 +5,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
+  Ban,
   Clock3,
   Download,
   ExternalLink,
@@ -15,12 +16,18 @@ import {
   Loader2,
   RotateCcw,
   Trash2,
+  X,
   Youtube,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useHistory, type HistoryEntry } from "@/components/providers/history-provider";
 import { useJobStream } from "@/hooks/use-job-stream";
-import { ApiRequestError, fileUrl, startDownload } from "@/lib/client/download-client";
+import {
+  ApiRequestError,
+  cancelDownload,
+  fileUrl,
+  startDownload,
+} from "@/lib/client/download-client";
 import {
   PLATFORM_LABELS,
   formatBytes,
@@ -67,9 +74,10 @@ function EmptyState() {
 }
 
 function HistoryCard({ entry, index }: { entry: HistoryEntry; index: number }) {
-  const { addHistory } = useHistory();
+  const { addHistory, removeHistory } = useHistory();
   const [jobId, setJobId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const recordedRef = useRef(false);
 
   const { job } = useJobStream(jobId);
@@ -92,14 +100,29 @@ function HistoryCard({ entry, index }: { entry: HistoryEntry; index: number }) {
   }, [addHistory, entry, job, jobId]);
 
   useEffect(() => {
-    if (!job || job.status !== "failed") return;
-    toast.error("Download failed", { description: job.error || "Please try again." });
+    if (!job || (job.status !== "failed" && job.status !== "cancelled")) return;
+    if (job.status === "failed") {
+      toast.error("Download failed", { description: job.error || "Please try again." });
+    }
     const timer = setTimeout(() => {
       setJobId(null);
       recordedRef.current = false;
     }, 1200);
     return () => clearTimeout(timer);
   }, [job]);
+
+  const handleCancel = async () => {
+    if (!job) return;
+    setCancelling(true);
+    try {
+      await cancelDownload(job.id);
+      toast("Download cancelled");
+    } catch {
+      toast.error("Couldn't cancel the download.");
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const handleRedownload = async () => {
     if (starting || active) return;
@@ -223,32 +246,58 @@ function HistoryCard({ entry, index }: { entry: HistoryEntry; index: number }) {
             target="_blank"
             rel="noreferrer noopener"
             aria-label="Open source"
-            className="grid size-9 place-items-center rounded-xl border border-[var(--glass-border)] bg-[var(--glass)] text-muted-foreground transition-colors hover:text-foreground"
+            className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--glass-border)] bg-[var(--glass)] text-muted-foreground transition-colors hover:text-foreground sm:size-9"
           >
             <ExternalLink className="size-3.5" />
           </a>
+          <button
+            type="button"
+            onClick={() => {
+              removeHistory(entry.jobId);
+              toast("Removed from history");
+            }}
+            disabled={active}
+            aria-label="Remove from history"
+            className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--glass-border)] bg-[var(--glass)] text-muted-foreground transition-colors hover:text-rose-300 disabled:opacity-40 sm:size-9"
+          >
+            <X className="size-3.5" />
+          </button>
           {completed && job ? (
             <a
               href={fileUrl(job.id)}
               download={job.filename || undefined}
-              className="btn-primary inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12px] font-semibold"
+              className="btn-primary inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12px] font-semibold sm:h-9 sm:flex-initial"
             >
               <Download className="size-3.5" />
               Save file
             </a>
+          ) : active && job ? (
+            <button
+              type="button"
+              onClick={handleCancel}
+              disabled={cancelling}
+              className="btn-ghost inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12px] font-medium disabled:opacity-60 sm:h-9 sm:flex-initial"
+            >
+              {cancelling ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Ban className="size-3.5" />
+              )}
+              Cancel
+            </button>
           ) : (
             <button
               type="button"
               onClick={handleRedownload}
               disabled={starting || active}
-              className="btn-ghost inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12px] font-medium disabled:opacity-60"
+              className="btn-ghost inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12px] font-medium disabled:opacity-60 sm:h-9 sm:flex-initial"
             >
-              {starting || active ? (
+              {starting ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <RotateCcw className="size-3.5" />
               )}
-              {active ? "Preparing" : "Download again"}
+              Download again
             </button>
           )}
         </div>
@@ -283,28 +332,28 @@ export function HistoryClient() {
   return (
     <section className="mx-auto mt-10 w-full max-w-4xl px-4 sm:mt-14 sm:px-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div className="grid grid-cols-2 gap-2.5 sm:flex sm:gap-2.5">
-          <div className="glass rounded-2xl px-4 py-3">
+        <div className="grid grid-cols-3 gap-2 sm:flex sm:gap-2.5">
+          <div className="glass rounded-2xl px-3 py-3 sm:px-4">
             <p className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               Downloads
             </p>
-            <p className="mt-0.5 text-[20px] font-semibold tabular-nums text-foreground">
+            <p className="mt-0.5 text-[18px] font-semibold tabular-nums text-foreground sm:text-[20px]">
               {history.length}
             </p>
           </div>
-          <div className="glass rounded-2xl px-4 py-3">
+          <div className="glass rounded-2xl px-3 py-3 sm:px-4">
             <p className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               Total size
             </p>
-            <p className="mt-0.5 text-[20px] font-semibold tabular-nums text-foreground">
+            <p className="mt-0.5 text-[18px] font-semibold tabular-nums text-foreground sm:text-[20px]">
               {formatBytes(totalSize)}
             </p>
           </div>
-          <div className="glass rounded-2xl px-4 py-3">
+          <div className="glass rounded-2xl px-3 py-3 sm:px-4">
             <p className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               Platforms
             </p>
-            <p className="mt-0.5 text-[20px] font-semibold tabular-nums text-foreground">
+            <p className="mt-0.5 text-[18px] font-semibold tabular-nums text-foreground sm:text-[20px]">
               {platforms}
             </p>
           </div>

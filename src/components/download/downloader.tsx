@@ -97,12 +97,40 @@ export function Downloader() {
   }, []);
 
   useEffect(() => {
-    const query = window.matchMedia("(max-width: 639px)");
+    const query = window.matchMedia("(max-width: 430px)");
     const sync = () => setIsNarrow(query.matches);
     sync();
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
   }, []);
+
+  useEffect(() => {
+    const onSelectPlatform = (event: Event) => {
+      const detail = (event as CustomEvent<{ platform?: Platform; focus?: boolean }>).detail;
+      if (detail?.platform && !locked) {
+        setPlatform(detail.platform);
+        setError(null);
+      }
+      if (detail?.focus !== false) {
+        setTimeout(() => {
+          inputRef.current?.focus();
+        }, 350);
+      }
+    };
+    window.addEventListener("vidora:select-platform", onSelectPlatform);
+    return () => window.removeEventListener("vidora:select-platform", onSelectPlatform);
+  }, [locked]);
+
+  const handlePlatformChange = useCallback(
+    (next: Platform) => {
+      setPlatform(next);
+      setError(null);
+      if (stage === "idle") {
+        inputRef.current?.focus();
+      }
+    },
+    [stage],
+  );
 
   const updateUrl = useCallback((next: string) => {
     setUrl(next);
@@ -140,6 +168,7 @@ export function Downloader() {
         const message = validation.error || "Enter a valid link.";
         setError(message);
         toast.error(message);
+        inputRef.current?.focus();
         return;
       }
 
@@ -287,12 +316,12 @@ export function Downloader() {
         className="glass rounded-[28px] p-2.5 sm:p-3"
       >
         <div className="rounded-[22px] border border-[var(--glass-border)] bg-black/[0.06] p-3.5 sm:p-5 dark:bg-black/20">
-          <PlatformTabs value={platform} onChange={setPlatform} disabled={locked} />
+          <PlatformTabs value={platform} onChange={handlePlatformChange} disabled={locked} />
 
           <form onSubmit={handleSubmit} className="mt-3 flex flex-col gap-2.5 sm:flex-row">
             <div
               className={cn(
-                "focus-glow flex h-[52px] flex-1 items-center gap-2 rounded-2xl border border-[var(--glass-border)] bg-[var(--glass)] px-3.5",
+                "focus-glow flex h-[52px] flex-1 items-center gap-2 rounded-2xl border border-[var(--glass-border)] bg-[var(--glass)] px-3 sm:px-3.5",
                 locked && "opacity-80",
               )}
             >
@@ -308,7 +337,7 @@ export function Downloader() {
                 autoComplete="off"
                 placeholder={
                   isNarrow
-                    ? "Paste a video or reel link..."
+                    ? "Paste video or reel URL..."
                     : "Paste your video or reel URL here..."
                 }
                 aria-label="Video or reel URL"
@@ -322,10 +351,13 @@ export function Downloader() {
                     initial={{ opacity: 0, scale: 0.8 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.8 }}
-                    onClick={() => updateUrl("")}
+                    onClick={() => {
+                      updateUrl("");
+                      inputRef.current?.focus();
+                    }}
                     disabled={locked}
                     aria-label="Clear link"
-                    className="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground disabled:opacity-40"
+                    className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground active:scale-95 disabled:opacity-40"
                   >
                     <X className="size-3.5" />
                   </motion.button>
@@ -335,10 +367,11 @@ export function Downloader() {
                 type="button"
                 onClick={handlePaste}
                 disabled={locked}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--glass-border)] bg-[var(--glass)] px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                aria-label="Paste link from clipboard"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--glass-border)] bg-[var(--glass)] px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground active:scale-95 disabled:opacity-40"
               >
                 <ClipboardPaste className="size-3.5" />
-                <span className="hidden sm:inline">Paste</span>
+                <span className="hidden min-[380px]:inline">Paste</span>
               </button>
             </div>
 
@@ -393,6 +426,7 @@ export function Downloader() {
                 selected={selected}
                 onSelect={setSelected}
                 onDownload={handleDownload}
+                onReset={handleNewDownload}
                 starting={starting}
               />
             ) : null}

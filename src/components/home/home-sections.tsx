@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import {
   ArrowRight,
@@ -11,6 +13,7 @@ import {
   Youtube,
   Zap,
 } from "lucide-react";
+import type { Platform } from "@/lib/vidora/types";
 import { Reveal } from "@/components/reveal";
 import { SectionHeading } from "@/components/section-heading";
 import {
@@ -20,8 +23,19 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 
+function jumpToDownloader(platform?: Platform) {
+  const target = document.getElementById("downloader");
+  target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  window.dispatchEvent(
+    new CustomEvent("vidora:select-platform", {
+      detail: { platform, focus: true },
+    }),
+  );
+}
+
 const PLATFORMS = [
   {
+    id: "youtube" as Platform,
     name: "YouTube",
     icon: Youtube,
     tint: "from-rose-500/25 to-orange-400/10",
@@ -32,6 +46,7 @@ const PLATFORMS = [
     sample: "youtube.com/watch?v=…",
   },
   {
+    id: "instagram" as Platform,
     name: "Instagram",
     icon: Instagram,
     tint: "from-fuchsia-500/25 to-violet-400/10",
@@ -190,12 +205,19 @@ export function PlatformSection() {
                   ))}
                 </div>
 
-                <div className="relative mt-6 flex items-center justify-between rounded-xl border border-[var(--glass-border)] bg-black/15 px-3.5 py-2.5 dark:bg-black/25">
+                <button
+                  type="button"
+                  onClick={() => jumpToDownloader(platform.id)}
+                  className="relative mt-6 flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--glass-border)] bg-black/15 px-3.5 py-2.5 text-left transition-colors hover:border-[var(--glass-border-strong)] hover:bg-black/25 active:scale-[0.99] dark:bg-black/25"
+                >
                   <code className="truncate font-mono text-[11px] text-muted-foreground">
                     {platform.sample}
                   </code>
-                  <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/60" />
-                </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-foreground/80">
+                    Use {platform.name}
+                    <ArrowRight className="size-3.5 transition-transform duration-300 group-hover:translate-x-0.5" />
+                  </span>
+                </button>
               </div>
             </Reveal>
           );
@@ -341,16 +363,17 @@ export function CtaSection() {
               Paste a link and see the difference a considered interface makes.
             </p>
             <div className="mt-7 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
-              <a
-                href="#downloader"
-                className="btn-primary inline-flex h-11 items-center justify-center gap-2 rounded-xl px-6 text-[13.5px] font-semibold"
+              <button
+                type="button"
+                onClick={() => jumpToDownloader()}
+                className="btn-primary inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl px-6 text-[13.5px] font-semibold sm:w-auto"
               >
                 <Sparkles className="size-4" />
                 Start a download
-              </a>
+              </button>
               <Link
                 href="/features"
-                className="btn-ghost inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-[13px] font-medium"
+                className="btn-ghost inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl px-5 text-[13px] font-medium sm:w-auto"
               >
                 See features
                 <ArrowRight className="size-3.5" />

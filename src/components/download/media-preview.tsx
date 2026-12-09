@@ -20,12 +20,14 @@ export function MediaPreview({
   selected,
   onSelect,
   onDownload,
+  onReset,
   starting,
 }: {
   info: MediaInfo;
   selected: string;
   onSelect: (id: string) => void;
   onDownload: () => void;
+  onReset?: () => void;
   starting: boolean;
 }) {
   const PlatformIcon = info.platform === "youtube" ? Youtube : Instagram;
@@ -128,19 +130,31 @@ export function MediaPreview({
           <ShieldCheck className="size-3.5 shrink-0 text-emerald-400" />
           Download only content you own or are authorized to save.
         </p>
-        <button
-          type="button"
-          onClick={onDownload}
-          disabled={starting || !selectedFormat}
-          className="btn-primary inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold"
-        >
-          {starting ? (
-            <Loader2 className="size-4 animate-spin" />
-          ) : (
-            <ArrowDownToLine className="size-4" />
-          )}
-          {starting ? "Preparing..." : `Download ${selectedFormat?.label || ""}`}
-        </button>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+          {onReset ? (
+            <button
+              type="button"
+              onClick={onReset}
+              disabled={starting}
+              className="btn-ghost inline-flex h-11 w-full items-center justify-center rounded-xl px-4 text-[13px] font-medium sm:w-auto"
+            >
+              Change link
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onDownload}
+            disabled={starting || !selectedFormat}
+            className="btn-primary inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold sm:h-11 sm:w-auto"
+          >
+            {starting ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <ArrowDownToLine className="size-4" />
+            )}
+            {starting ? "Preparing..." : `Download ${selectedFormat?.label || ""}`}
+          </button>
+        </div>
       </div>
     </motion.div>
   );

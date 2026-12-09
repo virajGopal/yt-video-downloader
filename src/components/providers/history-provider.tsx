@@ -30,6 +30,7 @@ interface HistoryContextValue {
   history: HistoryEntry[];
   hydrated: boolean;
   addHistory: (entry: HistoryEntry) => void;
+  removeHistory: (jobId: string) => void;
   clearHistory: () => void;
 }
 
@@ -77,11 +78,15 @@ export function HistoryProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const removeHistory = useCallback((jobId: string) => {
+    setHistory((current) => current.filter((item) => item.jobId !== jobId));
+  }, []);
+
   const clearHistory = useCallback(() => setHistory([]), []);
 
   const value = useMemo(
-    () => ({ history, hydrated, addHistory, clearHistory }),
-    [history, hydrated, addHistory, clearHistory],
+    () => ({ history, hydrated, addHistory, removeHistory, clearHistory }),
+    [history, hydrated, addHistory, removeHistory, clearHistory],
   );
 
   return <HistoryContext.Provider value={value}>{children}</HistoryContext.Provider>;

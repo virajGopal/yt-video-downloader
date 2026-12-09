@@ -194,7 +194,7 @@ export function JobProgress({
           <a
             href={fileUrl(job.id)}
             download={job.filename || undefined}
-            className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold"
+            className="btn-primary inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold sm:h-11"
           >
             <Download className="size-4" />
             Download file
@@ -202,7 +202,7 @@ export function JobProgress({
           <button
             type="button"
             onClick={onReset}
-            className="btn-ghost inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-medium"
+            className="btn-ghost inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-medium sm:w-auto"
           >
             <RotateCcw className="size-3.5" />
             New download
@@ -219,7 +219,7 @@ export function JobProgress({
             type="button"
             onClick={onCancel}
             disabled={cancelling}
-            className="btn-ghost ml-auto inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-[12.5px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-60"
+            className="btn-ghost inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-[12.5px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-60 sm:ml-auto sm:h-10 sm:w-auto"
           >
             {cancelling ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -236,7 +236,7 @@ export function JobProgress({
           <button
             type="button"
             onClick={onRetry}
-            className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold"
+            className="btn-primary inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold sm:h-11"
           >
             <RotateCcw className="size-4" />
             Try again
@@ -244,7 +244,7 @@ export function JobProgress({
           <button
             type="button"
             onClick={onReset}
-            className="btn-ghost inline-flex h-11 items-center justify-center rounded-xl px-4 text-[13px] font-medium"
+            className="btn-ghost inline-flex h-11 w-full items-center justify-center rounded-xl px-4 text-[13px] font-medium sm:w-auto"
           >
             Back
           </button>

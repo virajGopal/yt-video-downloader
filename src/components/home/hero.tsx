@@ -6,13 +6,13 @@ import { Downloader } from "@/components/download/downloader";
 
 export function Hero() {
   return (
-    <section id="downloader" className="relative mx-auto w-full max-w-6xl px-4 sm:px-6">
+    <section id="downloader" className="relative mx-auto w-full max-w-6xl scroll-mt-24 overflow-x-clip px-4 sm:px-6">
       <div className="pt-8 text-center sm:pt-14">
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, ease: [0.2, 0.8, 0.2, 1] }}
-          className="inline-flex items-center gap-2 rounded-full border border-[var(--glass-border)] bg-[var(--glass)] px-3.5 py-1.5 text-[11px] font-medium tracking-[0.02em] text-muted-foreground backdrop-blur-xl"
+          className="inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-full border border-[var(--glass-border)] bg-[var(--glass)] px-3.5 py-1.5 text-[11px] font-medium tracking-[0.02em] text-muted-foreground backdrop-blur-xl"
         >
           <Sparkles className="size-3.5 text-violet-300" />
           Your Media. Your Way.
