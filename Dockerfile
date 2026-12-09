@@ -3,8 +3,7 @@ FROM oven/bun:1
 WORKDIR /app
 
 # Install Python and FFmpeg
-RUN apt-get update && apt-get install -y python3 ffmpeg && rm -rf /var/lib/apt/lists/*
-
+RUN apt-get update && apt-get install -y python3 python3-pip ffmpeg && rm -rf /var/lib/apt/lists/*
 # Install yt-dlp
 RUN python3 -m pip install --break-system-packages -U yt-dlp
 
