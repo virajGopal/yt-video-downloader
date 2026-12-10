@@ -213,9 +213,20 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
   if (result.timedOut) {
     throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
   }
-  if (result.code !== 0) {
-    throw new MediaError(friendlyError(`${result.stderr}\n${result.stdout}`), 422, "extract_failed");
-  }
+ if (result.code !== 0) {
+  console.error("[VIDORA YT-DLP ERROR]", {
+    exitCode: result.code,
+    stderr: result.stderr.slice(-4000),
+    stdout: result.stdout.slice(-1000),
+    timedOut: result.timedOut,
+  });
+
+  throw new MediaError(
+    friendlyError(`${result.stderr}\n${result.stdout}`),
+    422,
+    "extract_failed"
+  );
+}
 
   let raw: unknown;
   try {
