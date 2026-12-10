@@ -22,12 +22,20 @@ interface RunOptions {
   onLine?: (line: string, stream: "stdout" | "stderr") => void;
 }
 
+interface RunTiming {
+  spawnMs: number | null;
+  firstOutputMs: number | null;
+  firstStdoutMs: number | null;
+  processMs: number;
+}
+
 interface RunResult {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
   spawnError: string | null;
+  timing: RunTiming;
 }
 
 export function spawnYtDlp(args: string[]): ChildProcess {
@@ -62,11 +70,15 @@ function attachLineReader(
 
 export function runYtDlp(args: string[], options: RunOptions): Promise<RunResult> {
   return new Promise((resolve) => {
+    const startedAt = performance.now();
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     let settled = false;
     let spawnError: string | null = null;
+    let spawnMs: number | null = null;
+    let firstOutputMs: number | null = null;
+    let firstStdoutMs: number | null = null;
 
     let child: ChildProcess;
     try {
@@ -78,9 +90,19 @@ export function runYtDlp(args: string[], options: RunOptions): Promise<RunResult
         stderr: "",
         timedOut: false,
         spawnError: error instanceof Error ? error.message : "Failed to start yt-dlp.",
+        timing: {
+          spawnMs: null,
+          firstOutputMs: null,
+          firstStdoutMs: null,
+          processMs: Math.round(performance.now() - startedAt),
+        },
       });
       return;
     }
+
+    child.on("spawn", () => {
+      spawnMs = Math.round(performance.now() - startedAt);
+    });
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -92,7 +114,19 @@ export function runYtDlp(args: string[], options: RunOptions): Promise<RunResult
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut, spawnError });
+      resolve({
+        code,
+        stdout,
+        stderr,
+        timedOut,
+        spawnError,
+        timing: {
+          spawnMs,
+          firstOutputMs,
+          firstStdoutMs,
+          processMs: Math.round(performance.now() - startedAt),
+        },
+      });
     };
 
     if (child.stdout) {
@@ -101,6 +135,9 @@ export function runYtDlp(args: string[], options: RunOptions): Promise<RunResult
         "stdout",
         options.onLine,
         (chunk) => {
+          const elapsed = Math.round(performance.now() - startedAt);
+          if (firstOutputMs === null) firstOutputMs = elapsed;
+          if (firstStdoutMs === null) firstStdoutMs = elapsed;
           if (stdout.length < MAX_OUTPUT_BYTES) stdout += chunk;
         },
       );
@@ -111,6 +148,7 @@ export function runYtDlp(args: string[], options: RunOptions): Promise<RunResult
         "stderr",
         options.onLine,
         (chunk) => {
+          if (firstOutputMs === null) firstOutputMs = Math.round(performance.now() - startedAt);
           if (stderr.length < MAX_OUTPUT_BYTES) stderr += chunk;
         },
       );
@@ -198,6 +236,19 @@ export function friendlyError(raw: string): string {
 }
 
 const YOUTUBE_FALLBACK_CLIENTS = "ios_producer,android_vr,web_embedded";
+const SOCKET_TIMEOUT_SEC = 25;
+const INFO_RETRIES = 2;
+
+let cachedYtDlpVersion: Promise<string | null> | null = null;
+
+function getYtDlpVersion(): Promise<string | null> {
+  if (!cachedYtDlpVersion) {
+    cachedYtDlpVersion = runYtDlp(["--version"], { timeoutMs: 10_000 })
+      .then((res) => (res.code === 0 ? res.stdout.trim() || null : null))
+      .catch(() => null);
+  }
+  return cachedYtDlpVersion;
+}
 
 function detectJsRuntime(): "bun" | "node" {
   return (process.versions as Record<string, string | undefined>).bun ? "bun" : "node";
@@ -220,12 +271,17 @@ function shouldRetryWithFallbackClient(stderr: string, stdout: string): boolean 
   );
 }
 
+interface AttemptRecord {
+  attempt: string;
+  result: RunResult;
+}
+
 async function runInfoAttempt(
   url: string,
   platform: Platform,
   attempt: string,
   extraArgs: string[] = [],
-): Promise<RunResult> {
+): Promise<AttemptRecord> {
   const jsRuntime = detectJsRuntime();
   const args = [
     "--no-playlist",
@@ -234,18 +290,16 @@ async function runInfoAttempt(
     "--js-runtimes",
     jsRuntime,
     "--socket-timeout",
-    "25",
+    String(SOCKET_TIMEOUT_SEC),
     "--retries",
-    "2",
+    String(INFO_RETRIES),
     ...extraArgs,
     "--dump-single-json",
     "--",
     url,
   ];
 
-  const startedAt = Date.now();
   const result = await runYtDlp(args, { timeoutMs: INFO_TIMEOUT_MS });
-  const durationMs = Date.now() - startedAt;
 
   if (result.spawnError || result.timedOut || result.code !== 0) {
     console.error("[VIDORA YT-DLP DIAGNOSTIC]", {
@@ -256,51 +310,145 @@ async function runInfoAttempt(
       jsRuntime,
       nodeEnv: process.env.NODE_ENV ?? "unknown",
       args: args.slice(0, -1).concat("<url>"),
-      durationMs,
+      timing: result.timing,
       exitCode: result.code,
       timedOut: result.timedOut,
       spawnError: result.spawnError,
-      stderr: result.stderr.slice(-4000),
+      stderr: result.stderr.trim(),
       stdoutSnippet: result.stdout.slice(-500),
     });
   }
 
-  return result;
+  return { attempt, result };
+}
+
+function logFetchMetrics(params: {
+  url: string;
+  platform: Platform;
+  ytDlpVersion: string | null;
+  versionLookupMs: number;
+  totalMs: number;
+  parseMs: number | null;
+  attempts: AttemptRecord[];
+  finalAttempt: AttemptRecord;
+  outcome: "success" | "error";
+}) {
+  const { finalAttempt, attempts } = params;
+  const { result } = finalAttempt;
+  const stderr = result.stderr.trim();
+  const lowerStderr = stderr.toLowerCase();
+
+  console.info("[VIDORA YT-DLP METRICS]", {
+    outcome: params.outcome,
+    platform: params.platform,
+    host: summarizeUrlHost(params.url),
+    nodeEnv: process.env.NODE_ENV ?? "unknown",
+    ytDlpVersion: params.ytDlpVersion ?? "unknown",
+    totalExecutionMs: params.totalMs,
+    versionLookupMs: params.versionLookupMs,
+    startup: {
+      spawnMs: result.timing.spawnMs,
+      firstOutputMs: result.timing.firstOutputMs,
+    },
+    metadata: {
+      firstStdoutMs: result.timing.firstStdoutMs,
+      processMs: result.timing.processMs,
+      parseMs: params.parseMs,
+    },
+    exitCode: result.code,
+    spawnError: result.spawnError,
+    timeout: {
+      socketTimeoutSec: SOCKET_TIMEOUT_SEC,
+      retries: INFO_RETRIES,
+      infoTimeoutMs: INFO_TIMEOUT_MS,
+      timedOut: result.timedOut,
+      timeoutInStderr: lowerStderr.includes("timed out") || lowerStderr.includes("timeout"),
+      rateLimitedInStderr:
+        lowerStderr.includes("http error 429") ||
+        lowerStderr.includes("too many requests") ||
+        lowerStderr.includes("rate-limit"),
+    },
+    attempts: attempts.map((a) => ({
+      attempt: a.attempt,
+      exitCode: a.result.code,
+      timedOut: a.result.timedOut,
+      ...a.result.timing,
+    })),
+    stderr,
+  });
 }
 
 export async function fetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
-  let result = await runInfoAttempt(url, platform, "default");
+  const totalStart = performance.now();
+
+  const versionStart = performance.now();
+  const ytDlpVersion = await getYtDlpVersion();
+  const versionLookupMs = Math.round(performance.now() - versionStart);
+
+  const attempts: AttemptRecord[] = [];
+  let current = await runInfoAttempt(url, platform, "default");
+  attempts.push(current);
 
   if (
     platform === "youtube" &&
-    !result.spawnError &&
-    !result.timedOut &&
-    result.code !== 0 &&
-    shouldRetryWithFallbackClient(result.stderr, result.stdout)
+    !current.result.spawnError &&
+    !current.result.timedOut &&
+    current.result.code !== 0 &&
+    shouldRetryWithFallbackClient(current.result.stderr, current.result.stdout)
   ) {
     console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
       host: summarizeUrlHost(url),
       clients: YOUTUBE_FALLBACK_CLIENTS,
     });
-    result = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
+    current = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
       "--extractor-args",
       `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
     ]);
-    if (result.code === 0) {
-      console.info("[VIDORA YT-DLP] Fallback player clients succeeded", {
-        host: summarizeUrlHost(url),
-        clients: YOUTUBE_FALLBACK_CLIENTS,
-      });
-    }
+    attempts.push(current);
   }
 
+  const { result } = current;
+
   if (result.spawnError) {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: null,
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError(result.spawnError, 503, "engine_unavailable");
   }
   if (result.timedOut) {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: null,
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
   }
   if (result.code !== 0) {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: null,
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError(
       friendlyError(`${result.stderr}\n${result.stdout}`),
       422,
@@ -308,15 +456,21 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
     );
   }
 
+  const parseStart = performance.now();
   let raw: unknown;
   try {
     raw = JSON.parse(result.stdout);
   } catch {
-    console.error("[VIDORA YT-DLP DIAGNOSTIC] Invalid JSON from yt-dlp", {
+    logFetchMetrics({
+      url,
       platform,
-      host: summarizeUrlHost(url),
-      stdoutLength: result.stdout.length,
-      stderr: result.stderr.slice(-2000),
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: Math.round(performance.now() - parseStart),
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
     });
     throw new MediaError("We couldn't read this media. Please try another link.", 422, "invalid_response");
   }
@@ -329,6 +483,17 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
   };
 
   if (data._type === "playlist" || Array.isArray(data.entries)) {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: Math.round(performance.now() - parseStart),
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError(
       "Playlists aren't supported. Paste a link to a single video or reel.",
       422,
@@ -336,6 +501,17 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
     );
   }
   if (data.is_live || data.live_status === "is_live") {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs: Math.round(performance.now() - parseStart),
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError(
       "Live streams can't be downloaded. Try again once the stream has ended.",
       422,
@@ -344,10 +520,34 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
   }
 
   const info = toMediaInfo(data as Parameters<typeof toMediaInfo>[0], platform, url);
+  const parseMs = Math.round(performance.now() - parseStart);
 
   if (!info.formats.length) {
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs,
+      attempts,
+      finalAttempt: current,
+      outcome: "error",
+    });
     throw new MediaError("No downloadable formats were found for this media.", 422, "no_formats");
   }
+
+  logFetchMetrics({
+    url,
+    platform,
+    ytDlpVersion,
+    versionLookupMs,
+    totalMs: Math.round(performance.now() - totalStart),
+    parseMs,
+    attempts,
+    finalAttempt: current,
+    outcome: "success",
+  });
 
   return info;
 }
