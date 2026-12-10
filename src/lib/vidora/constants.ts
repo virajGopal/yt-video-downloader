@@ -9,7 +9,7 @@ export const TEMP_ROOT = path.join(os.tmpdir(), "vidora");
 export const MAX_URL_LENGTH = 2048;
 export const MAX_FILE_BYTES = 1_500 * 1024 * 1024;
 
-export const INFO_TIMEOUT_MS = 60_000;
+export const INFO_TIMEOUT_MS = 25_000;
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 180_000;
 
 export const MAX_CONCURRENT_JOBS = 4;

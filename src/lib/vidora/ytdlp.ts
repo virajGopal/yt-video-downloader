@@ -177,18 +177,45 @@ function lastErrorLine(text: string): string {
   return lines[lines.length - 1] || "";
 }
 
+function isRateLimitError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("http error 429") ||
+    lower.includes("429: too many requests") ||
+    lower.includes("status code 429") ||
+    lower.includes("too many requests") ||
+    lower.includes("rate-limit reached") ||
+    lower.includes("rate limit")
+  );
+}
+
+function isAccessDeniedError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("http error 403") ||
+    lower.includes("403: forbidden") ||
+    lower.includes("status code 403") ||
+    lower.includes("access denied")
+  );
+}
+
 export function friendlyError(raw: string): string {
   const text = raw.toLowerCase();
   if (!raw.trim()) return "We couldn't read that media. Please try another link.";
   if (text.includes("private video") || text.includes("this video is private")) {
     return "This video is private. VIDORA only works with publicly available media.";
   }
+  if (isRateLimitError(text)) {
+    return "The platform is rate-limiting requests from this server right now (HTTP 429). Please wait a moment and try again.";
+  }
+  if (isAccessDeniedError(text)) {
+    return "Access was denied by the platform (HTTP 403). This media may be temporarily restricted from this server.";
+  }
   if (
     text.includes("sign in") ||
     text.includes("login required") ||
     text.includes("cookies") ||
-    text.includes("authentication") ||
-    text.includes("rate-limit reached")
+    text.includes("authentication")
   ) {
     return "This media needs a signed-in session, which VIDORA doesn't support. Try public content instead.";
   }
@@ -212,9 +239,6 @@ export function friendlyError(raw: string): string {
   if (text.includes("requested format is not available")) {
     return "That quality isn't available for this media. Pick another format.";
   }
-  if (text.includes("http error 429") || text.includes("too many requests")) {
-    return "The platform is rate-limiting requests right now. Please try again in a minute.";
-  }
   if (text.includes("timed out") || text.includes("timeout")) {
     return "The platform took too long to respond. Please try again.";
   }
@@ -236,8 +260,20 @@ export function friendlyError(raw: string): string {
 }
 
 const YOUTUBE_FALLBACK_CLIENTS = "ios_producer,android_vr,web_embedded";
-const SOCKET_TIMEOUT_SEC = 25;
-const INFO_RETRIES = 2;
+const SOCKET_TIMEOUT_SEC = 12;
+const INFO_RETRIES = 1;
+const EXTRACTOR_RETRIES = 1;
+
+const globalInflight = globalThis as unknown as {
+  __vidoraInflightInfo?: Map<string, Promise<MediaInfo>>;
+};
+
+function inflightInfoMap(): Map<string, Promise<MediaInfo>> {
+  if (!globalInflight.__vidoraInflightInfo) {
+    globalInflight.__vidoraInflightInfo = new Map();
+  }
+  return globalInflight.__vidoraInflightInfo;
+}
 
 let cachedYtDlpVersion: Promise<string | null> | null = null;
 
@@ -262,13 +298,30 @@ function summarizeUrlHost(url: string): string {
   }
 }
 
-function shouldRetryWithFallbackClient(stderr: string, stdout: string): boolean {
-  const combined = `${stderr}\n${stdout}`.toLowerCase();
-  return (
-    combined.includes("failed to extract any player response") ||
-    combined.includes("all player responses are invalid") ||
-    combined.includes("unable to extract")
-  );
+function shouldRetryWithFallbackClient(
+  stderr: string,
+  stdout: string,
+  elapsedMs: number,
+): { retry: boolean; skipReason: string | null } {
+  const combined = `${stderr}\n${stdout}`;
+  if (isRateLimitError(combined)) {
+    return { retry: false, skipReason: "rate_limited_429" };
+  }
+  if (isAccessDeniedError(combined)) {
+    return { retry: false, skipReason: "access_denied_403" };
+  }
+  if (elapsedMs > INFO_TIMEOUT_MS * 0.6) {
+    return { retry: false, skipReason: "time_budget_exceeded" };
+  }
+  const lower = combined.toLowerCase();
+  const extractableFailure =
+    lower.includes("failed to extract any player response") ||
+    lower.includes("all player responses are invalid") ||
+    lower.includes("unable to extract");
+  return {
+    retry: extractableFailure,
+    skipReason: extractableFailure ? null : "non_retryable_error",
+  };
 }
 
 interface AttemptRecord {
@@ -293,6 +346,8 @@ async function runInfoAttempt(
     String(SOCKET_TIMEOUT_SEC),
     "--retries",
     String(INFO_RETRIES),
+    "--extractor-retries",
+    String(EXTRACTOR_RETRIES),
     ...extraArgs,
     "--dump-single-json",
     "--",
@@ -331,12 +386,14 @@ function logFetchMetrics(params: {
   parseMs: number | null;
   attempts: AttemptRecord[];
   finalAttempt: AttemptRecord;
+  skippedFallbackReason?: string | null;
   outcome: "success" | "error";
 }) {
   const { finalAttempt, attempts } = params;
   const { result } = finalAttempt;
   const stderr = result.stderr.trim();
   const lowerStderr = stderr.toLowerCase();
+  const combined = `${result.stderr}\n${result.stdout}`;
 
   console.info("[VIDORA YT-DLP METRICS]", {
     outcome: params.outcome,
@@ -360,14 +417,14 @@ function logFetchMetrics(params: {
     timeout: {
       socketTimeoutSec: SOCKET_TIMEOUT_SEC,
       retries: INFO_RETRIES,
+      extractorRetries: EXTRACTOR_RETRIES,
       infoTimeoutMs: INFO_TIMEOUT_MS,
       timedOut: result.timedOut,
       timeoutInStderr: lowerStderr.includes("timed out") || lowerStderr.includes("timeout"),
-      rateLimitedInStderr:
-        lowerStderr.includes("http error 429") ||
-        lowerStderr.includes("too many requests") ||
-        lowerStderr.includes("rate-limit"),
+      rateLimitedInStderr: isRateLimitError(combined),
+      accessDeniedInStderr: isAccessDeniedError(combined),
     },
+    skippedFallbackReason: params.skippedFallbackReason ?? null,
     attempts: attempts.map((a) => ({
       attempt: a.attempt,
       exitCode: a.result.code,
@@ -378,7 +435,26 @@ function logFetchMetrics(params: {
   });
 }
 
-export async function fetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
+export function fetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
+  const inflight = inflightInfoMap();
+  const key = `${platform}:${url}`;
+  const existing = inflight.get(key);
+  if (existing) {
+    console.info("[VIDORA YT-DLP] Deduplicating simultaneous metadata request", {
+      platform,
+      host: summarizeUrlHost(url),
+    });
+    return existing;
+  }
+
+  const promise = executeFetchMediaInfo(url, platform).finally(() => {
+    inflight.delete(key);
+  });
+  inflight.set(key, promise);
+  return promise;
+}
+
+async function executeFetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
   const totalStart = performance.now();
 
   const versionStart = performance.now();
@@ -389,22 +465,35 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
   let current = await runInfoAttempt(url, platform, "default");
   attempts.push(current);
 
+  let skippedFallbackReason: string | null = null;
   if (
     platform === "youtube" &&
     !current.result.spawnError &&
     !current.result.timedOut &&
-    current.result.code !== 0 &&
-    shouldRetryWithFallbackClient(current.result.stderr, current.result.stdout)
+    current.result.code !== 0
   ) {
-    console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
-      host: summarizeUrlHost(url),
-      clients: YOUTUBE_FALLBACK_CLIENTS,
-    });
-    current = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
-      "--extractor-args",
-      `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
-    ]);
-    attempts.push(current);
+    const fallbackDecision = shouldRetryWithFallbackClient(
+      current.result.stderr,
+      current.result.stdout,
+      Math.round(performance.now() - totalStart),
+    );
+    if (fallbackDecision.retry) {
+      console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
+        host: summarizeUrlHost(url),
+        clients: YOUTUBE_FALLBACK_CLIENTS,
+      });
+      current = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
+        "--extractor-args",
+        `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
+      ]);
+      attempts.push(current);
+    } else {
+      skippedFallbackReason = fallbackDecision.skipReason;
+      console.warn("[VIDORA YT-DLP] Skipping fallback player clients", {
+        host: summarizeUrlHost(url),
+        reason: skippedFallbackReason,
+      });
+    }
   }
 
   const { result } = current;
@@ -419,6 +508,7 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
       parseMs: null,
       attempts,
       finalAttempt: current,
+      skippedFallbackReason,
       outcome: "error",
     });
     throw new MediaError(result.spawnError, 503, "engine_unavailable");
@@ -433,11 +523,13 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
       parseMs: null,
       attempts,
       finalAttempt: current,
+      skippedFallbackReason,
       outcome: "error",
     });
     throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
   }
   if (result.code !== 0) {
+    const combined = `${result.stderr}\n${result.stdout}`;
     logFetchMetrics({
       url,
       platform,
@@ -447,13 +539,16 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
       parseMs: null,
       attempts,
       finalAttempt: current,
+      skippedFallbackReason,
       outcome: "error",
     });
-    throw new MediaError(
-      friendlyError(`${result.stderr}\n${result.stdout}`),
-      422,
-      "extract_failed",
-    );
+    if (isRateLimitError(combined)) {
+      throw new MediaError(friendlyError(combined), 429, "rate_limited");
+    }
+    if (isAccessDeniedError(combined)) {
+      throw new MediaError(friendlyError(combined), 403, "access_denied");
+    }
+    throw new MediaError(friendlyError(combined), 422, "extract_failed");
   }
 
   const parseStart = performance.now();
