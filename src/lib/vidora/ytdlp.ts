@@ -466,87 +466,77 @@ async function executeFetchMediaInfo(url: string, platform: Platform): Promise<M
   attempts.push(current);
 
   let skippedFallbackReason: string | null = null;
-  if (
-    platform === "youtube" &&
-    !current.result.spawnError &&
-    !current.result.timedOut &&
-    current.result.code !== 0
-  ) {
-    const fallbackDecision = shouldRetryWithFallbackClient(
-      current.result.stderr,
-      current.result.stdout,
-      Math.round(performance.now() - totalStart),
-    );
-    if (fallbackDecision.retry) {
-      console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
-        host: summarizeUrlHost(url),
-        clients: YOUTUBE_FALLBACK_CLIENTS,
-      });
-      current = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
-        "--extractor-args",
-        `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
-      ]);
-      attempts.push(current);
-    } else {
-      skippedFallbackReason = fallbackDecision.skipReason;
+  if (platform === "youtube" && current.result.code !== 0) {
+    const firstCombined = `${current.result.stderr}\n${current.result.stdout}`;
+    if (current.result.spawnError) {
+      skippedFallbackReason = "spawn_error";
+    } else if (current.result.timedOut) {
+      skippedFallbackReason = isRateLimitError(firstCombined)
+        ? "timed_out_rate_limited_429"
+        : isAccessDeniedError(firstCombined)
+          ? "timed_out_access_denied_403"
+          : "timed_out";
       console.warn("[VIDORA YT-DLP] Skipping fallback player clients", {
         host: summarizeUrlHost(url),
         reason: skippedFallbackReason,
       });
+    } else {
+      const fallbackDecision = shouldRetryWithFallbackClient(
+        current.result.stderr,
+        current.result.stdout,
+        Math.round(performance.now() - totalStart),
+      );
+      if (fallbackDecision.retry) {
+        console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
+          host: summarizeUrlHost(url),
+          clients: YOUTUBE_FALLBACK_CLIENTS,
+        });
+        current = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
+          "--extractor-args",
+          `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
+        ]);
+        attempts.push(current);
+      } else {
+        skippedFallbackReason = fallbackDecision.skipReason;
+        console.warn("[VIDORA YT-DLP] Skipping fallback player clients", {
+          host: summarizeUrlHost(url),
+          reason: skippedFallbackReason,
+        });
+      }
     }
   }
 
   const { result } = current;
+  const logErrorMetrics = (parseMs: number | null = null) =>
+    logFetchMetrics({
+      url,
+      platform,
+      ytDlpVersion,
+      versionLookupMs,
+      totalMs: Math.round(performance.now() - totalStart),
+      parseMs,
+      attempts,
+      finalAttempt: current,
+      skippedFallbackReason,
+      outcome: "error",
+    });
 
   if (result.spawnError) {
-    logFetchMetrics({
-      url,
-      platform,
-      ytDlpVersion,
-      versionLookupMs,
-      totalMs: Math.round(performance.now() - totalStart),
-      parseMs: null,
-      attempts,
-      finalAttempt: current,
-      skippedFallbackReason,
-      outcome: "error",
-    });
+    logErrorMetrics();
     throw new MediaError(result.spawnError, 503, "engine_unavailable");
   }
-  if (result.timedOut) {
-    logFetchMetrics({
-      url,
-      platform,
-      ytDlpVersion,
-      versionLookupMs,
-      totalMs: Math.round(performance.now() - totalStart),
-      parseMs: null,
-      attempts,
-      finalAttempt: current,
-      skippedFallbackReason,
-      outcome: "error",
-    });
-    throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
-  }
-  if (result.code !== 0) {
+
+  if (result.timedOut || result.code !== 0) {
     const combined = `${result.stderr}\n${result.stdout}`;
-    logFetchMetrics({
-      url,
-      platform,
-      ytDlpVersion,
-      versionLookupMs,
-      totalMs: Math.round(performance.now() - totalStart),
-      parseMs: null,
-      attempts,
-      finalAttempt: current,
-      skippedFallbackReason,
-      outcome: "error",
-    });
+    logErrorMetrics();
     if (isRateLimitError(combined)) {
       throw new MediaError(friendlyError(combined), 429, "rate_limited");
     }
     if (isAccessDeniedError(combined)) {
       throw new MediaError(friendlyError(combined), 403, "access_denied");
+    }
+    if (result.timedOut) {
+      throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
     }
     throw new MediaError(friendlyError(combined), 422, "extract_failed");
   }
