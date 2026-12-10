@@ -1,17 +1,28 @@
+import { preflightResponse, withCors } from "@/lib/vidora/cors";
 import { getJob, subscribeJob } from "@/lib/vidora/jobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const CORS_METHODS = ["GET", "OPTIONS"] as const;
+
+export function OPTIONS(request: Request) {
+  return preflightResponse(request, CORS_METHODS);
+}
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
   const job = getJob(id);
 
   if (!job) {
-    return new Response(JSON.stringify({ error: "Download not found or expired." }), {
-      status: 404,
-      headers: { "Content-Type": "application/json" },
-    });
+    return withCors(
+      request,
+      new Response(JSON.stringify({ error: "Download not found or expired." }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+      CORS_METHODS,
+    );
   }
 
   const encoder = new TextEncoder();
@@ -73,12 +84,16 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     },
   });
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  return withCors(
+    request,
+    new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      },
+    }),
+    CORS_METHODS,
+  );
 }

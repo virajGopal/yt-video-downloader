@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { JobState } from "@/lib/vidora/types";
-import { fetchJob } from "@/lib/client/download-client";
+import { apiUrl, fetchJob } from "@/lib/client/download-client";
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 
@@ -56,7 +56,7 @@ export function useJobStream(jobId: string | null) {
     };
 
     try {
-      source = new EventSource(`/api/jobs/${jobId}/events`);
+      source = new EventSource(apiUrl(`/api/jobs/${jobId}/events`));
 
       source.addEventListener("progress", (event) => {
         if (disposed) return;

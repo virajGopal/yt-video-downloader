@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { RATE_LIMITS } from "@/lib/vidora/constants";
+import { preflightResponse, withCors } from "@/lib/vidora/cors";
 import { createJob } from "@/lib/vidora/jobs";
 import { clientIp, rateLimit } from "@/lib/vidora/ratelimit";
 import { validateMediaUrl } from "@/lib/vidora/url";
@@ -7,6 +8,12 @@ import { MediaError } from "@/lib/vidora/ytdlp";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const CORS_METHODS = ["POST", "OPTIONS"] as const;
+
+export function OPTIONS(request: Request) {
+  return preflightResponse(request, CORS_METHODS);
+}
 
 function cleanTitle(value: unknown): string {
   if (typeof value !== "string") return "Untitled media";
@@ -29,7 +36,11 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+    return withCors(
+      request,
+      NextResponse.json({ error: "Invalid request body." }, { status: 400 }),
+      CORS_METHODS,
+    );
   }
 
   const payload = (body || {}) as {
@@ -40,20 +51,32 @@ export async function POST(request: Request) {
 
   const validation = validateMediaUrl(typeof payload.url === "string" ? payload.url : "");
   if (!validation.ok || !validation.url || !validation.platform) {
-    return NextResponse.json({ error: validation.error || "Invalid link." }, { status: 400 });
+    return withCors(
+      request,
+      NextResponse.json({ error: validation.error || "Invalid link." }, { status: 400 }),
+      CORS_METHODS,
+    );
   }
 
   const formatId = typeof payload.formatId === "string" ? payload.formatId : "";
   if (!formatId) {
-    return NextResponse.json({ error: "Choose a format to download." }, { status: 400 });
+    return withCors(
+      request,
+      NextResponse.json({ error: "Choose a format to download." }, { status: 400 }),
+      CORS_METHODS,
+    );
   }
 
   const ip = clientIp(request);
   const limit = rateLimit(`download:${ip}`, RATE_LIMITS.download.limit, RATE_LIMITS.download.windowMs);
   if (!limit.ok) {
-    return NextResponse.json(
-      { error: `Too many download requests. Please wait ${limit.retryAfter}s and try again.` },
-      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } },
+    return withCors(
+      request,
+      NextResponse.json(
+        { error: `Too many download requests. Please wait ${limit.retryAfter}s and try again.` },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfter) } },
+      ),
+      CORS_METHODS,
     );
   }
 
@@ -67,14 +90,26 @@ export async function POST(request: Request) {
       thumbnail: cleanThumbnail(payload.meta?.thumbnail),
       duration: cleanDuration(payload.meta?.duration),
     });
-    return NextResponse.json({ jobId: job.id, job }, { status: 202 });
+    return withCors(
+      request,
+      NextResponse.json({ jobId: job.id, job }, { status: 202 }),
+      CORS_METHODS,
+    );
   } catch (error) {
     if (error instanceof MediaError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+      return withCors(
+        request,
+        NextResponse.json({ error: error.message, code: error.code }, { status: error.status }),
+        CORS_METHODS,
+      );
     }
-    return NextResponse.json(
-      { error: "Couldn't start the download. Please try again." },
-      { status: 500 },
+    return withCors(
+      request,
+      NextResponse.json(
+        { error: "Couldn't start the download. Please try again." },
+        { status: 500 },
+      ),
+      CORS_METHODS,
     );
   }
 }
