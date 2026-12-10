@@ -180,6 +180,12 @@ export function friendlyError(raw: string): string {
   if (text.includes("timed out") || text.includes("timeout")) {
     return "The platform took too long to respond. Please try again.";
   }
+  if (
+    text.includes("failed to extract any player response") ||
+    text.includes("all player responses are invalid")
+  ) {
+    return "YouTube blocked or returned an empty player response from this server. Please try again in a moment.";
+  }
   if (text.includes("unable to extract")) {
     return "We couldn't read this media. The platform may have changed or the link is invalid.";
   }
@@ -191,21 +197,102 @@ export function friendlyError(raw: string): string {
   return clean || "Something went wrong while reading this media.";
 }
 
-export async function fetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
+const YOUTUBE_FALLBACK_CLIENTS = "ios_producer,android_vr,web_embedded";
+
+function detectJsRuntime(): "bun" | "node" {
+  return (process.versions as Record<string, string | undefined>).bun ? "bun" : "node";
+}
+
+function summarizeUrlHost(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "unknown";
+  }
+}
+
+function shouldRetryWithFallbackClient(stderr: string, stdout: string): boolean {
+  const combined = `${stderr}\n${stdout}`.toLowerCase();
+  return (
+    combined.includes("failed to extract any player response") ||
+    combined.includes("all player responses are invalid") ||
+    combined.includes("unable to extract")
+  );
+}
+
+async function runInfoAttempt(
+  url: string,
+  platform: Platform,
+  attempt: string,
+  extraArgs: string[] = [],
+): Promise<RunResult> {
+  const jsRuntime = detectJsRuntime();
   const args = [
-    "--no-warnings",
     "--no-playlist",
     "--no-progress",
     "--no-colors",
+    "--js-runtimes",
+    jsRuntime,
     "--socket-timeout",
     "25",
     "--retries",
     "2",
+    ...extraArgs,
     "--dump-single-json",
+    "--",
     url,
   ];
 
+  const startedAt = Date.now();
   const result = await runYtDlp(args, { timeoutMs: INFO_TIMEOUT_MS });
+  const durationMs = Date.now() - startedAt;
+
+  if (result.spawnError || result.timedOut || result.code !== 0) {
+    console.error("[VIDORA YT-DLP DIAGNOSTIC]", {
+      platform,
+      host: summarizeUrlHost(url),
+      attempt,
+      ytdlpPath: YTDLP_PATH,
+      jsRuntime,
+      nodeEnv: process.env.NODE_ENV ?? "unknown",
+      args: args.slice(0, -1).concat("<url>"),
+      durationMs,
+      exitCode: result.code,
+      timedOut: result.timedOut,
+      spawnError: result.spawnError,
+      stderr: result.stderr.slice(-4000),
+      stdoutSnippet: result.stdout.slice(-500),
+    });
+  }
+
+  return result;
+}
+
+export async function fetchMediaInfo(url: string, platform: Platform): Promise<MediaInfo> {
+  let result = await runInfoAttempt(url, platform, "default");
+
+  if (
+    platform === "youtube" &&
+    !result.spawnError &&
+    !result.timedOut &&
+    result.code !== 0 &&
+    shouldRetryWithFallbackClient(result.stderr, result.stdout)
+  ) {
+    console.warn("[VIDORA YT-DLP] Retrying YouTube metadata extraction with fallback player clients", {
+      host: summarizeUrlHost(url),
+      clients: YOUTUBE_FALLBACK_CLIENTS,
+    });
+    result = await runInfoAttempt(url, platform, `fallback:${YOUTUBE_FALLBACK_CLIENTS}`, [
+      "--extractor-args",
+      `youtube:player_client=${YOUTUBE_FALLBACK_CLIENTS}`,
+    ]);
+    if (result.code === 0) {
+      console.info("[VIDORA YT-DLP] Fallback player clients succeeded", {
+        host: summarizeUrlHost(url),
+        clients: YOUTUBE_FALLBACK_CLIENTS,
+      });
+    }
+  }
 
   if (result.spawnError) {
     throw new MediaError(result.spawnError, 503, "engine_unavailable");
@@ -213,25 +300,24 @@ export async function fetchMediaInfo(url: string, platform: Platform): Promise<M
   if (result.timedOut) {
     throw new MediaError("The platform took too long to respond. Please try again.", 504, "timeout");
   }
- if (result.code !== 0) {
-  console.error("[VIDORA YT-DLP ERROR]", {
-    exitCode: result.code,
-    stderr: result.stderr.slice(-4000),
-    stdout: result.stdout.slice(-1000),
-    timedOut: result.timedOut,
-  });
-
-  throw new MediaError(
-    friendlyError(`${result.stderr}\n${result.stdout}`),
-    422,
-    "extract_failed"
-  );
-}
+  if (result.code !== 0) {
+    throw new MediaError(
+      friendlyError(`${result.stderr}\n${result.stdout}`),
+      422,
+      "extract_failed",
+    );
+  }
 
   let raw: unknown;
   try {
     raw = JSON.parse(result.stdout);
   } catch {
+    console.error("[VIDORA YT-DLP DIAGNOSTIC] Invalid JSON from yt-dlp", {
+      platform,
+      host: summarizeUrlHost(url),
+      stdoutLength: result.stdout.length,
+      stderr: result.stderr.slice(-2000),
+    });
     throw new MediaError("We couldn't read this media. Please try another link.", 422, "invalid_response");
   }
 
